@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Resolve container image tags in images.env to immutable @sha256 digests.
-# Uses skopeo if available or rootless Podman as bitcart (never rootful Podman).
+# Resolve container image tags in images.env to immutable tag@sha256 digests.
+# Preserves :tag alongside @sha256 so re-running this script refreshes digests
+# from each configured tag cleanly. Uses skopeo if available or rootless Podman
+# as bitcart (never rootful Podman).
 
 set -euo pipefail
 
@@ -16,26 +18,31 @@ load_images_env "${REPO_ROOT}"
 
 resolve_digest() {
 	local ref="$1"
-	local repo="${ref%@*}"
-	# Remove tag suffix while preserving registry port colons.
-	local last_part="${repo##*/}"
-	if [[ "${last_part}" == *:* ]]; then
-		repo="${repo%:*}"
+	local tag_ref="${ref%@*}"
+	local last_part="${tag_ref##*/}"
+
+	# Keep tagless @sha256 references unchanged rather than guessing :latest.
+	if [[ "${last_part}" != *:* && "${ref}" =~ @sha256:[0-9a-f]{64}$ ]]; then
+		printf '%s' "${ref}"
+		return 0
+	fi
+	if [[ "${last_part}" != *:* ]]; then
+		tag_ref="${tag_ref}:latest"
 	fi
 
 	local digest=""
 	if command -v skopeo >/dev/null 2>&1; then
-		digest="$(skopeo inspect --format '{{.Digest}}' "docker://${ref}")"
+		digest="sha256:$(skopeo inspect --raw "docker://${tag_ref}" | sha256sum | awk '{print $1}')"
 	else
-		run_bitcart_podman pull -q "${ref}" >/dev/null
-		digest="$(run_bitcart_podman inspect --format '{{.Digest}}' "${ref}")"
+		run_bitcart_podman pull -q "${tag_ref}" >/dev/null
+		digest="$(run_bitcart_podman image inspect --format '{{.Digest}}' "${tag_ref}")"
 		if [[ -z "${digest}" || "${digest}" == "<no value>" ]]; then
-			digest="$(run_bitcart_podman inspect --format '{{index .RepoDigests 0}}' "${ref}" | awk -F'@' '{print $2}')"
+			digest="$(run_bitcart_podman image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "${tag_ref}" | awk -F'@' 'NF == 2 { print $2 }' | tail -n 1)"
 		fi
 	fi
 
-	[[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]] || die "Could not resolve sha256 digest for ${ref} (got: ${digest})."
-	printf '%s@%s' "${repo}" "${digest}"
+	[[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]] || die "Could not resolve sha256 digest for ${tag_ref} (got: ${digest})."
+	printf '%s@%s' "${tag_ref}" "${digest}"
 }
 
 main() {

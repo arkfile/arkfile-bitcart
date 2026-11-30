@@ -285,16 +285,18 @@ check_live_invoice() {
 	fi
 }
 
+# Current Bitcart returns 403 when allow_anonymous_invoice_creation=false;
+# upcoming route-level invoice auth returns 401. Both reject anonymous creation.
 check_anonymous_invoice_rejected() {
 	local env_name="$1"
 	local store_id="$2"
 	local payload
 	payload="$(jq -n --arg sid "${store_id}" '{price: 1, currency: "USD", store_id: $sid}')"
 	public_request "POST" "/api/invoices" "" "${payload}"
-	if [[ "${HTTP_STATUS}" == "403" ]]; then
-		pass "Unauthenticated POST /api/invoices against ${env_name} store returned 403."
+	if [[ "${HTTP_STATUS}" == "401" || "${HTTP_STATUS}" == "403" ]]; then
+		pass "Unauthenticated POST /api/invoices against ${env_name} store rejected with HTTP ${HTTP_STATUS}."
 	else
-		fail "Unauthenticated POST /api/invoices against ${env_name} store returned HTTP ${HTTP_STATUS} (expected 403)."
+		fail "Unauthenticated POST /api/invoices against ${env_name} store returned HTTP ${HTTP_STATUS} (expected 401 or 403)."
 	fi
 }
 
@@ -356,7 +358,7 @@ main() {
 	fi
 	check_enabled_cryptos
 
-	# 3. Unauthenticated invoice creation must be rejected (403) for every enabled tenant.
+	# 3. Unauthenticated invoice creation must be rejected (401 or 403) for every enabled tenant.
 	if is_prod_tenant_enabled; then
 		check_anonymous_invoice_rejected "prod" "${prod_store}"
 	fi
